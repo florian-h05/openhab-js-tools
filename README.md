@@ -252,7 +252,7 @@ const muteAlert = rulesx.alerting.createTemperatureAlarmRule({
     // validate that inside it is at least two degress Celsius warmer than outside
     const insideTemperature = items.getItem(item.name.split('_')[0] + '_Temperature', true)?.quantityState;
     if (!insideTemperature) return true;
-    const difference = insideTemperature.subtract(outside);
+    const difference = insideTemperature.subtract(temperature);
     return difference.greaterThanOrEqual('2 °C');
   }
 });
