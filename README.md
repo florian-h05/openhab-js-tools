@@ -65,23 +65,31 @@ itemutils.dimItem('Bedroom_Light', 50.0, 1, 15 * 1000);
 
 See [JSDoc: dimItem()](https://florian-h05.github.io/openhab-js-tools/itemutils.html#.dimItem) for full API documentation.
 
-#### Group Utilities
+#### `createExpireCountdownRule`
 
-The Group Utilities provide a number of functions on groups, e.g. arithmetic operations like min/max and count operations.
+Creates a rule that performs an action on an Item after a delay, unless the Item receives its target state or command in the meantime.
+Every state update or command of the monitored Item restarts the timer, e.g. to automatically switch off a fan after 15 minutes of inactivity.
 
-##### Examples
+Optionally, a `Number:Time` Item can be provided to show the remaining countdown in seconds, updated every second.
 
-```javascript
+```js
 const { itemutils } = require('@hotzware/openhab-tools');
-// The name of the member with the maximum state.
-itemutils.getGroupUtils(group).membersMax.name;
-// The sum of states.
-itemutils.getGroupUtils(group).membersSum;
-// Count how many members are on.
-itemutils.getGroupUtils(group).membersCount(item => item.state === 'ON');
+const { time } = require('openhab');
+// Switch off the bathroom fan 15 minutes after its last command or state change.
+itemutils.createExpireCountdownRule({
+  itemName: 'Bathroom_Fan',
+  delay: time.Duration.ofMinutes(15),
+  action: 'COMMAND', // or 'STATE' to only update the state
+  targetState: 'OFF',
+  ignoreStateUpdates: false, // true: only commands reset the timer
+  ignoreCommands: false, // true: only state updates reset the timer
+  countdownItemName: 'Bathroom_Fan_Countdown' // optional Number:Time Item
+});
 ```
 
-See [JSDoc: GroupUtils](https://florian-h05.github.io/openhab-js-tools/itemutils.GroupUtils.html) for full API documentation.
+If the Item receives the `targetState` (as a command or state update), the running timer is cancelled instead of restarted.
+
+See [JSDoc: createExpireCountdownRule()](https://florian-h05.github.io/openhab-js-tools/itemutils.html#.createExpireCountdownRule) for full API documentation.
 
 ### `rulesx`
 
@@ -244,7 +252,7 @@ const muteAlert = rulesx.alerting.createTemperatureAlarmRule({
     // validate that inside it is at least two degress Celsius warmer than outside
     const insideTemperature = items.getItem(item.name.split('_')[0] + '_Temperature', true)?.quantityState;
     if (!insideTemperature) return true;
-    const difference = insideTemperature.subtract(outside);
+    const difference = insideTemperature.subtract(temperature);
     return difference.greaterThanOrEqual('2 °C');
   }
 });
@@ -260,6 +268,48 @@ See [JSDoc: createTemperatureAlarmRule()](https://florian-h05.github.io/openhab-
 The powerful class behind the alerting rules, managing alerts throughout their entire lifecylce.
 
 See [JSDoc: AlertManager](https://florian-h05.github.io/openhab-js-tools/rulesx.AlertManager.html) for full API documentation.
+
+### `ems`
+
+Energy management functions.
+
+#### `calculateOptimalChargeLimit`
+
+Calculates the minimum charging power limit needed to bring a battery to its target State of Charge (SoC) exactly by the target time, based on a forecast of the surplus power.
+Charging with this limit spreads the charging over the available time window instead of charging at full power early on.
+
+The `surplusForecast` must be an array of persisted states of a power (surplus) Item, covering the time from now until the target time, with the forecast resolution determined from the first two entries.
+Values can be `Number:Power` or plain `Number` Items.
+
+```js
+const { ems } = require('@hotzware/openhab-tools');
+const { time, items } = require('openhab');
+const now = time.ZonedDateTime.now();
+const target = now.plusHours(6);
+// Forecast of the surplus power (Solar - Consumption), e.g. from a forecast persistence service.
+const surplusForecast = items.getItem('Surplus_Forecast').persistence.getAllStatesBetween(now, target);
+// Charge from 40 % to 100 % by the target time, with a battery of 10.2 kWh.
+const limit = ems.calculateOptimalChargeLimit(40, surplusForecast, 100, target, 10.2, false);
+if (limit !== null) {
+  items.getItem('Wallbox_Charging_Limit').sendCommand(limit);
+}
+```
+
+Parameters:
+
+| Parameter            | Default | Description                                                                                  |
+|----------------------|---------|----------------------------------------------------------------------------------------------|
+| `currentSoC`         |         | Current State of Charge in percent (0 - 100)                                                 |
+| `surplusForecast`    |         | Array of forecasted surplus power (Solar - Consumption) in kW as persisted states            |
+| `targetSoC`          | `100`   | Target State of Charge in percent (0 - 100)                                                  |
+| `targetTime`         |         | `time.ZonedDateTime` by which the target State of Charge should be reached                   |
+| `batteryCapacityKWh` | `10.2`  | Total capacity of the battery in kWh                                                         |
+| `includeConsumption` | `false` | If `true`, negative surplus (house consumption) reduces the energy available for charging    |
+
+The function returns a `Quantity` with the charging power limit, or `null` if no limit is needed (the battery reaches the target anyway or is already at target),
+the target time is in the past, or there is no forecast data for the time window.
+
+See [JSDoc: calculateOptimalChargeLimit()](https://florian-h05.github.io/openhab-js-tools/ems.html#.calculateOptimalChargeLimit) for full API documentation.
 
 ### `thingsx`
 
