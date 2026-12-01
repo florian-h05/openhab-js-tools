@@ -8,212 +8,210 @@
  * SPDX-License-Identifier: EPL-2.0
  */
 
-const { items, rules, triggers } = require('openhab');
+const { items, rules, time, triggers, log } = require('openhab');
 const constants = require('../constants');
+const { getBaseName } = require('../utils');
+
+const DEFAULT_SWITCH_LABEL = 'Aktiviert';
+const DEFAULT_TIME_LABEL = 'Zeit';
+const DEFAULT_WEEKDAYS_LABELS = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag'];
+const SWITCH_SUFFIX = '_Enabled';
+const WEEKDAY_SUFFIXES = ['_MON', '_TUE', '_WED', '_THU', '_FRI', '_SAT', '_SUN'];
+const TIME_SUFFIX = '_Time';
+const DEFAULT_HOUR = 7;
+const DEFAULT_MINUTE = 0;
+
+const logger = log(`${constants.LOGGER_PREFIX}.rulesx.alarmClock`);
 
 /**
- * Provides the alarm clock rule with QUARTZ cron trigger.
- * Do not call directly, instead call {@link rulesx.createAlarmClock}.
- *
- * Needs settings Items that must follow a given naming scheme.
- * The cron expression is build based on settings items.
- * When no day is selected, send command OFF to alarmSwitch and do not return rule.
- * When hour/minute are NaN, return no rule and set them to defaults.
+ * Returns the names of all Items of an alarm clock.
  *
  * @private
- * @param {string} switchItem name of Item to switch the alarm on/off
- * @param {*} alarmFunc function to execute when the rule runs
+ * @param {string} baseName base name of the alarm clock
+ * @returns {{ alarm: string, days: string[], time: string }} names of the switch, weekday and time Items
  */
-function _createClockRule (switchItem, alarmFunc) {
-  // Get Items' states for time configuration.
-  const hour = parseInt(items.getItem(switchItem + '_H').state);
-  const minute = parseInt(items.getItem(switchItem + '_M').state);
-  // If hour or minute is NaN, return and initialize default values.
-  if (isNaN(hour) || isNaN(minute)) {
-    items.getItem(switchItem + '_H').postUpdate('7');
-    items.getItem(switchItem + '_M').postUpdate('0');
-    items.getItem(switchItem + '_Time').postUpdate('07:00');
-    console.info('Not adding clock rule for ' + switchItem + ' due to missing time configuration.');
-    return;
-  }
-  // Post time string.
-  items.getItem(switchItem + '_Time').postUpdate(((hour < 10) ? '0' : '') + hour.toString() + ':' + ((minute < 10) ? '0' : '') + minute.toString());
-  // If switchItem is OFF, return.
-  if (items.getItem(switchItem).state !== 'ON') {
-    console.info('Not adding clock rule for ' + switchItem + ' because alarm is switched off.');
-    return;
-  }
-  // Generate Array for days of week.
-  const days = [];
-  if (items.getItem(switchItem + '_MON').state === 'ON') days.push('MON');
-  if (items.getItem(switchItem + '_TUE').state === 'ON') days.push('TUE');
-  if (items.getItem(switchItem + '_WED').state === 'ON') days.push('WED');
-  if (items.getItem(switchItem + '_THU').state === 'ON') days.push('THU');
-  if (items.getItem(switchItem + '_FRI').state === 'ON') days.push('FRI');
-  if (items.getItem(switchItem + '_SAT').state === 'ON') days.push('SAT');
-  if (items.getItem(switchItem + '_SUN').state === 'ON') days.push('SUN');
-  // If no day is selected, return and turn of the switchItem.
-  if (days.length === 0) {
-    items.getItem(switchItem).sendCommand('OFF');
-    console.info('Not adding clock rule for ' + switchItem + ' because no day is enabled.');
-    return;
-  }
-  // Generate the QUARTZ cron expression.
-  const quartz = '0 ' + minute + ' ' + hour + ' ? * ' + days.join(',') + ' *';
-  // Return the JSRule.
-  rules.JSRule({
-    name: 'Alarm Clock ' + switchItem,
-    description: 'The Alarm Clock itself, created by the manager rule.',
-    triggers: [triggers.GenericCronTrigger(quartz)],
-    execute: alarmFunc,
-    id: ('alarm-clock-for-' + switchItem).replace(/[:_]/g, '-').toLowerCase(),
-    tags: [constants.RULE_TAG, 'createAlarmClock', 'Schedule'],
-    overwrite: true
-  });
+function _getItemNames (baseName) {
+  return {
+    alarm: baseName + SWITCH_SUFFIX,
+    days: WEEKDAY_SUFFIXES.map(suffix => baseName + suffix),
+    time: baseName + TIME_SUFFIX
+  };
 }
 
 /**
- * Creates an alarm clock with time and days configurable over Items, therefore compatible with Sitemaps.
+ * Returns the default alarm time (07:00) as ZonedDateTime.
  *
- * The manager rule that creates and updates the alarm clock rule {@link _createClockRule} on change of settings Items.
- * Also creates and removes the alarm clock rule on command ON/OFF of switchItem.
- *
- * @example
- * rulesx.createAlarmClock('Florian_alarm1', data => { console.log('Successfully tested alarm clock.'); });
- *
- * @memberof rulesx
- * @param {string} switchItem name of Item to switch the alarm on/off
- * @param {function} alarmFunc function to execute when the alarm clock fires
+ * @private
+ * @returns {time.ZonedDateTime} the default alarm time
  */
-function createAlarmClock (switchItem, alarmFunc) {
+function _getDefaultTime () {
+  return time.toZDT().withHour(DEFAULT_HOUR).withMinute(DEFAULT_MINUTE).withSecond(0).withNano(0);
+}
+
+/**
+ * Makes sure the time Item holds a valid alarm time. If it has no valid state, it is initialized with the default time.
+ *
+ * @private
+ * @param {string} timeItemName name of the DateTime Item holding the alarm time
+ */
+function _ensureValidTime (timeItemName) {
+  const timeItem = items.getItem(timeItemName);
+  try {
+    time.toZDT(timeItem.state);
+  } catch (error) {
+    timeItem.postUpdate(_getDefaultTime());
+  }
+}
+
+/**
+ * Executes the alarm function if the alarm is switched on and the alarm is enabled for the current day.
+ *
+ * @private
+ * @param {string} baseName base name of the alarm clock
+ * @param {function} alarmFunc function to execute when the alarm fires
+ * @param {*} event the event of the DateTime trigger
+ */
+function _fireIfEnabled (baseName, alarmFunc, event) {
+  const names = _getItemNames(baseName);
+  if (!items.getItem(names.alarm).boolState) {
+    logger.debug('Not firing alarm clock {} because alarm is switched off.', baseName);
+    return;
+  }
+  // dayOfWeek().value() is 1 for Monday to 7 for Sunday.
+  const today = time.toZDT().dayOfWeek().value();
+  if (!items.getItem(names.days[today - 1]).boolState) {
+    logger.info('Not firing alarm clock {} because alarm is not enabled for today.', baseName);
+    return;
+  }
+  logger.info('Firing alarm clock {}', baseName);
+  alarmFunc(event);
+}
+
+/**
+ * Creates the alarm clock rule. It triggers daily at the alarm time, taken from the time Item, and on changes of the alarm Items:
+ * - on the DateTime trigger, the alarm is fired if it is enabled for the current day (see {@link _fireIfEnabled}),
+ * - on changes of an alarm Item, the new state is persisted.
+ *
+ * @private
+ * @param {string} baseName base name of the alarm clock
+ * @param {function} alarmFunc function to execute when the alarm fires
+ * @param {string} persistenceServiceId ID of the persistence service used to persist the Item states
+ */
+function _createAlarmRule (baseName, alarmFunc, persistenceServiceId) {
+  const names = _getItemNames(baseName);
+  const stateChangeItems = [names.alarm, ...names.days, names.time];
+
   rules.JSRule({
-    name: 'Alarm Clock Manager ' + switchItem,
+    name: 'Alarm Clock ' + baseName,
+    description: 'Fires the alarm clock daily at the alarm time if it is enabled for the current day, and persists its Items.',
     triggers: [
-      triggers.ItemStateChangeTrigger(switchItem),
-      triggers.ItemStateChangeTrigger(switchItem + '_H'),
-      triggers.ItemStateChangeTrigger(switchItem + '_M'),
-      triggers.ItemStateChangeTrigger(switchItem + '_MON'),
-      triggers.ItemStateChangeTrigger(switchItem + '_TUE'),
-      triggers.ItemStateChangeTrigger(switchItem + '_WED'),
-      triggers.ItemStateChangeTrigger(switchItem + '_THU'),
-      triggers.ItemStateChangeTrigger(switchItem + '_FRI'),
-      triggers.ItemStateChangeTrigger(switchItem + '_SAT'),
-      triggers.ItemStateChangeTrigger(switchItem + '_SUN')
+      triggers.DateTimeTrigger(names.time, true),
+      ...stateChangeItems.map(itemName => triggers.ItemStateChangeTrigger(itemName))
     ],
     execute: (event) => {
-      rules.removeRule(('alarm-clock-for-' + switchItem).replace(/[:_]/g, '-').toLowerCase());
-      _createClockRule(switchItem, alarmFunc);
+      // State changes carry the received state, the DateTime trigger does not.
+      if (event.itemName && event.receivedState !== undefined) {
+        // @ts-expect-error wrong type defs in openhab-js
+        items.getItem(event.itemName).persistence.persist(persistenceServiceId);
+        return;
+      }
+      _fireIfEnabled(baseName, alarmFunc, event);
     },
-    id: ('alarm-clock-manager-for-' + switchItem).replace(/[:_]/g, '-').toLowerCase(),
-    tags: [constants.RULE_TAG, 'createAlarmClock']
+    id: ('alarm-clock-for-' + baseName).replace(/[:_]/g, '-').toLowerCase(),
+    tags: [constants.RULE_TAG, 'createAlarmClock', 'Schedule']
   });
-  _createClockRule(switchItem, alarmFunc);
 }
 
 /**
- * Creates all required Items for an alarm clock.
+ * Provides the Items of an alarm clock that do not exist yet and adds them to the group Item.
  *
- * @memberof rulesx
- * @param {String} switchItemName name of Item to switch alarm on/off
- * @param {String} switchItemLabel label of Item to switch alarm on/off
- * @param {String} persistenceGroup name of group whose members are persisted & restored on startup
- * @param {Boolean} [sitemapSnippet=false] whether to output a Sitemap snippet for alarm configuration
- * @param {String[]} [weekdaysLabels=['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']] names of weekdays in your language, starting with Monday & ending with Sunday
+ * @private
+ * @param {string} groupItemName name of the group Item
+ * @param {string} baseName base name of the alarm clock
+ * @param {string} switchLabel label of the alarm switch Item
+ * @param {string[]} weekdaysLabels labels of the weekday Items, starting with Monday
+ * @param {string} timeLabel label of the alarm time Item
  */
-function createAlarmClockItems (switchItemName, switchItemLabel, persistenceGroup, sitemapSnippet = false, weekdaysLabels = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']) {
-  function createItemAndSetState (itemConfig, state) {
+function _provideItems (groupItemName, baseName, switchLabel, weekdaysLabels, timeLabel) {
+  const names = _getItemNames(baseName);
+  /**
+   * @param {import('openhab/types/items/items').ItemConfig} itemConfig
+   */
+  const createItem = (itemConfig) => {
     try {
       items.addItem(itemConfig);
     } catch (error) {
-      console.warn(`Failed to create Item ${itemConfig.name}: ${error}`);
+      logger.warn(`Failed to create Item ${itemConfig.name}: ${error}`);
     }
-    items.getItem(itemConfig.name).postUpdate(state);
-  }
-  // Create switchItem
-  createItemAndSetState({
-    type: 'Switch',
-    name: switchItemName,
-    label: switchItemLabel,
-    category: 'time',
-    groups: [persistenceGroup]
-  }, 'OFF');
-  // Create weekday Items
-  const weekdaysNames = ['_MON', '_TUE', '_WED', '_THU', '_FRI', '_SAT', '_SUN'];
-  for (const i in weekdaysNames) {
-    createItemAndSetState({
-      type: 'Switch',
-      name: switchItemName + weekdaysNames[i],
-      label: weekdaysLabels[i],
-      category: 'switch',
-      groups: [persistenceGroup]
-    }, 'OFF');
-  }
-  // Create hour & minute Items
-  createItemAndSetState({
-    type: 'Number',
-    name: switchItemName + '_H',
-    label: 'Stunde',
-    category: 'time',
-    groups: [persistenceGroup],
-    metadata: {
-      stateDescription: {
-        config: {
-          pattern: '%d'
-        }
-      }
-    }
-  }, '7');
-  createItemAndSetState({
-    type: 'Number',
-    name: switchItemName + '_M',
-    label: 'Minute',
-    category: 'time',
-    groups: [persistenceGroup],
-    metadata: {
-      stateDescription: {
-        config: {
-          pattern: '%d'
-        }
-      }
-    }
-  }, '0');
-  // Create state Item
-  createItemAndSetState({
-    type: 'String',
-    name: switchItemName + '_Time',
-    label: '',
-    category: 'time',
-    groups: [persistenceGroup],
-    metadata: {
-      stateDescription: {
-        config: {
-          pattern: '%s'
-        }
-      }
-    }
-  }, '07:00');
+  };
 
-  const sitemapText =
-  `Text label="Wecker 1 [%s]" item=${switchItemName}_Time icon="time" valuecolor=[${switchItemName}==ON="green", ${switchItemName}==OFF="grey"] {
-    Default item=${switchItemName}
-    Frame label="Zeit" {
-      Setpoint item=${switchItemName}_H minValue=0 maxValue=23 step=1
-      Setpoint item=${switchItemName}_M minValue=0 maxValue=55 step=5
+  createItem({ type: 'Switch', name: names.alarm, label: switchLabel, category: 'time', groups: [groupItemName], tags: ['Enabled'] });
+  names.days.forEach((dayItemName, index) => {
+    createItem({ type: 'Switch', name: dayItemName, label: weekdaysLabels[index], category: 'switch', groups: [groupItemName], tags: ['Timestamp'] });
+  });
+  createItem({ type: 'DateTime', name: names.time, label: timeLabel, category: 'time', groups: [groupItemName], tags: ['Timestamp'] });
+}
+
+/**
+ * Restores the states of all alarm clock Items from the persistence service, if a persisted state exists.
+ * Items without a persisted state and without a state get their default state: OFF for switches, 07:00 for the time.
+ *
+ * @private
+ * @param {string} baseName base name of the alarm clock
+ * @param {string} persistenceServiceId ID of the persistence service to restore from
+ */
+function _restoreStates (baseName, persistenceServiceId) {
+  const names = _getItemNames(baseName);
+  const restoreItem = (itemName, defaultState) => {
+    const item = items.getItem(itemName, true);
+    if (item === null) return;
+    if (item.isInitialized) return;
+
+    const persisted = item.persistence.persistedState(time.toZDT(), persistenceServiceId);
+    if (persisted !== null && persisted.state !== null) {
+      item.postUpdate(persisted.state);
+    } else {
+      item.postUpdate(defaultState);
     }
-    Frame label="Wochentage" {
-      Switch item=${switchItemName}_MON
-      Switch item=${switchItemName}_TUE
-      Switch item=${switchItemName}_WED
-      Switch item=${switchItemName}_THU
-      Switch item=${switchItemName}_FRI
-      Switch item=${switchItemName}_SAT
-      Switch item=${switchItemName}_SUN
-    }
-  }`;
-  if (sitemapSnippet === true) console.info(`alarm clock configuration Sitemap snippet: \n${sitemapText}`);
+  };
+  restoreItem(names.alarm, 'OFF');
+  names.days.forEach(dayItemName => restoreItem(dayItemName, 'OFF'));
+  restoreItem(names.time, _getDefaultTime());
+}
+
+/**
+ * Creates an alarm clock configurable over Items, therefore compatible with Sitemaps.
+ *
+ * Provides the Items of the alarm clock, if they do not exist yet, and adds them to the group Item:
+ * - a Switch named `<base>_Enabled` to enable or disable the alarm,
+ * - a Switch for each weekday, named `<base>_MON` to `<base>_SUN`,
+ * - a DateTime Item named `<base>_Time` for the alarm time.
+ *
+ * `<base` is derived from the group name and removes the leading `g` (if any).
+ * **Note:** The provided Items are bound to the lifecycle of script creating them. If the script is removed, the Items are removed as well.
+ *
+ * The states of these Items are restored from the persistence service on creation and persisted on every change.
+ *
+ * @example
+ * rulesx.createAlarmClock('gAlarm1', data => { console.log('Alarm 1 fired.'); }, 'mapdb');
+ *
+ * @memberof rulesx
+ * @param {string} groupItemName name of the group Item that contains the alarm clock Items
+ * @param {function} alarmFunc function to execute when the alarm clock fires
+ * @param {string} persistenceServiceId ID of the persistence service used to persist and restore the Item states
+ * @param {string} [switchLabel='Aktiviert'] label of the switch Item that enables or disables the alarm
+ * @param {string[]} [weekdaysLabels=['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']] labels of the weekday Items, starting with Monday
+ * @param {string} [timeLabel='Zeit'] label of the DateTime Item that contains the alarm time
+ */
+function createAlarmClock (groupItemName, alarmFunc, persistenceServiceId, switchLabel = DEFAULT_SWITCH_LABEL, weekdaysLabels = DEFAULT_WEEKDAYS_LABELS, timeLabel = DEFAULT_TIME_LABEL) {
+  const baseName = getBaseName(groupItemName);
+
+  _provideItems(groupItemName, baseName, switchLabel, weekdaysLabels, timeLabel);
+  _restoreStates(baseName, persistenceServiceId);
+  _ensureValidTime(_getItemNames(baseName).time);
+  _createAlarmRule(baseName, alarmFunc, persistenceServiceId);
 }
 
 module.exports = {
-  createAlarmClock,
-  createAlarmClockItems
+  createAlarmClock
 };
