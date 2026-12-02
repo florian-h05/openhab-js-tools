@@ -69,7 +69,7 @@ function _ensureValidTime (timeItemName) {
  * @private
  * @param {string} baseName base name of the alarm clock
  * @param {function} alarmFunc function to execute when the alarm fires
- * @param {*} event the event of the DateTime trigger
+ * @param {import('openhab/types/rules/rules').EventObject} event the event of the DateTime trigger
  */
 function _fireIfEnabled (baseName, alarmFunc, event) {
   const names = _getItemNames(baseName);
@@ -109,13 +109,14 @@ function _createAlarmRule (baseName, alarmFunc, persistenceServiceId) {
       ...stateChangeItems.map(itemName => triggers.ItemStateChangeTrigger(itemName))
     ],
     execute: (event) => {
-      // State changes carry the received state, the DateTime trigger does not.
-      if (event.itemName && event.receivedState !== undefined) {
-        // @ts-expect-error wrong type defs in openhab-js
-        items.getItem(event.itemName).persistence.persist(persistenceServiceId);
+      if (event.triggerType === 'DateTimeTrigger') {
+        _fireIfEnabled(baseName, alarmFunc, event);
         return;
       }
-      _fireIfEnabled(baseName, alarmFunc, event);
+      if (event.triggerType === 'ItemStateChangeTrigger') {
+        // @ts-expect-error wrong type defs in openhab-js
+        items.getItem(event.itemName).persistence.persist(persistenceServiceId);
+      }
     },
     id: ('alarm-clock-for-' + baseName).replace(/[:_]/g, '-').toLowerCase(),
     tags: [constants.RULE_TAG, 'createAlarmClock', 'Schedule']

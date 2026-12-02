@@ -156,7 +156,7 @@ describe('createAlarmClock', () => {
 
     test('persists the changed Item with the given service', () => {
       createAlarmClock('gAlarm1', () => {}, 'mapdb');
-      lastRule('Alarm Clock Alarm1').execute({ itemName: 'Alarm1_MON', receivedState: 'ON' });
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'ItemStateChangeTrigger', itemName: 'Alarm1_MON', oldState: 'OFF', newState: 'ON' });
       expect(openhab.items.getItem('Alarm1_MON').persistence.persist).toHaveBeenCalledWith('mapdb');
     });
   });
@@ -179,13 +179,36 @@ describe('createAlarmClock', () => {
       expect(changed).toEqual(['Alarm1_Enabled', 'Alarm1_MON', 'Alarm1_TUE', 'Alarm1_WED', 'Alarm1_THU', 'Alarm1_FRI', 'Alarm1_SAT', 'Alarm1_SUN', 'Alarm1_Time']);
     });
 
+    test('does not fire the alarm when the alarm is switched on during the day', () => {
+      const alarmFunc = jest.fn();
+      createAlarmClock('gAlarm1', alarmFunc, 'mapdb');
+      openhab.items.getItem('Alarm1_MON').state = 'ON';
+      openhab.items.getItem('Alarm1_Enabled').state = 'ON';
+      openhab.__setToday(1);
+      // Enabling the alarm sends a state change event, not a timer event.
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'ItemStateChangeTrigger', itemName: 'Alarm1_Enabled', oldState: 'OFF', newState: 'ON' });
+      expect(alarmFunc).not.toHaveBeenCalled();
+      expect(openhab.items.getItem('Alarm1_Enabled').persistence.persist).toHaveBeenCalledWith('mapdb');
+    });
+
+    test('only fires for DateTimeTrigger events', () => {
+      const alarmFunc = jest.fn();
+      createAlarmClock('gAlarm1', alarmFunc, 'mapdb');
+      openhab.items.getItem('Alarm1_Enabled').state = 'ON';
+      openhab.items.getItem('Alarm1_MON').state = 'ON';
+      openhab.__setToday(1);
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'ItemCommandTrigger', itemName: 'Alarm1_Enabled' });
+      lastRule('Alarm Clock Alarm1').execute({});
+      expect(alarmFunc).not.toHaveBeenCalled();
+    });
+
     test('does not re-create the rule when the time Item changes', () => {
       const alarmFunc = jest.fn();
       createAlarmClock('gAlarm1', alarmFunc, 'mapdb');
       openhab.items.getItem('Alarm1_Time').state = '2026-12-01T06:30:00+01:00';
       openhab.items.getItem('Alarm1_Enabled').state = 'ON';
       openhab.items.getItem('Alarm1_MON').state = 'ON';
-      lastRule('Alarm Clock Alarm1').execute({ itemName: 'Alarm1_Time', receivedState: '2026-12-01T06:30:00+01:00' });
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'ItemStateChangeTrigger', itemName: 'Alarm1_Time', oldState: '2026-12-01T07:00:00+01:00', newState: '2026-12-01T06:30:00+01:00' });
       expect(openhab.rules.JSRule).toHaveBeenCalledTimes(1);
       expect(openhab.items.getItem('Alarm1_Time').persistence.persist).toHaveBeenCalledWith('mapdb');
       expect(alarmFunc).not.toHaveBeenCalled();
@@ -204,7 +227,7 @@ describe('createAlarmClock', () => {
       openhab.items.getItem('Alarm1_Enabled').state = 'ON';
       openhab.items.getItem('Alarm1_MON').state = 'ON';
       openhab.__setToday(1);
-      const event = { source: 'timer' };
+      const event = { triggerType: 'DateTimeTrigger', source: 'timer' };
       lastRule('Alarm Clock Alarm1').execute(event);
       expect(alarmFunc).toHaveBeenCalledWith(event);
     });
@@ -215,7 +238,7 @@ describe('createAlarmClock', () => {
       openhab.items.getItem('Alarm1_Enabled').state = 'ON';
       openhab.items.getItem('Alarm1_MON').state = 'ON';
       openhab.__setToday(2); // Tuesday
-      lastRule('Alarm Clock Alarm1').execute({});
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'DateTimeTrigger' });
       expect(alarmFunc).not.toHaveBeenCalled();
     });
 
@@ -225,7 +248,7 @@ describe('createAlarmClock', () => {
       openhab.items.getItem('Alarm1_Enabled').state = 'ON';
       openhab.items.getItem('Alarm1_SUN').state = 'ON';
       openhab.__setToday(7);
-      lastRule('Alarm Clock Alarm1').execute({});
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'DateTimeTrigger' });
       expect(alarmFunc).toHaveBeenCalledTimes(1);
     });
 
@@ -234,7 +257,7 @@ describe('createAlarmClock', () => {
       createAlarmClock('gAlarm1', alarmFunc, 'mapdb');
       openhab.items.getItem('Alarm1_Enabled').state = 'OFF';
       openhab.items.getItem('Alarm1_MON').state = 'ON';
-      lastRule('Alarm Clock Alarm1').execute({});
+      lastRule('Alarm Clock Alarm1').execute({ triggerType: 'DateTimeTrigger' });
       expect(alarmFunc).not.toHaveBeenCalled();
     });
   });
