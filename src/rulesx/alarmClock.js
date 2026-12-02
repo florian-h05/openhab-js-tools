@@ -80,7 +80,7 @@ function _fireIfEnabled (baseName, alarmFunc, event) {
   // dayOfWeek().value() is 1 for Monday to 7 for Sunday.
   const today = time.toZDT().dayOfWeek().value();
   if (!items.getItem(names.days[today - 1]).boolState) {
-    logger.info('Not firing alarm clock {} because alarm is not enabled for today.', baseName);
+    logger.debug('Not firing alarm clock {} because alarm is not enabled for today.', baseName);
     return;
   }
   logger.info('Firing alarm clock {}', baseName);
@@ -139,10 +139,11 @@ function _provideItems (groupItemName, baseName, switchLabel, weekdaysLabels, ti
    * @param {import('openhab/types/items/items').ItemConfig} itemConfig
    */
   const createItem = (itemConfig) => {
+    if (items.getItem(itemConfig.name, true) !== null) return;
     try {
       items.addItem(itemConfig);
     } catch (error) {
-      logger.warn(`Failed to create Item ${itemConfig.name}: ${error}`);
+      logger.warn('Failed to create Item {}: {}', itemConfig.name, error);
     }
   };
 
