@@ -3,7 +3,6 @@ declare const _exports: {
     createRainAlarmRule: typeof import("./alerting").createRainAlarmRule;
     createTemperatureAlarmRule: typeof import("./alerting").createTemperatureAlarmRule;
     createAlarmClock: typeof import("./alarmClock.js").createAlarmClock;
-    createAlarmClockItems: typeof import("./alarmClock.js").createAlarmClockItems;
     createSceneEngine: (sceneDefinition: {
         controller: string;
         scenes: {

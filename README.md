@@ -97,40 +97,39 @@ This namespace provides complete rules with specific functionality such as alarm
 It also provides the utilities it uses internally in its rules.
 The rules from this namespace are developed to be created from file-based scripts only!
 
-#### `createAlarmClock` & `createAlarmClockItems`
+#### `createAlarmClock`
 
 Create an alarm clock with time and days configurable over Items, therefore compatible with Sitemaps.
 
-Under the hood, two rules are created: 
-The first rule, the so-called manager rule, watches for configuration changes and updates the cron trigger of the second rule, the alarm clock itself.
-It also disables and enables the alarm clock rule based on the _switchItem_.
+Pass a group Item as the base of the alarm clock. The alarm clock provides the Items it needs and adds them to the group:
 
-##### Required Items
+| Item                                  | Type     | Purpose                                                       |
+|---------------------------------------|----------|---------------------------------------------------------------|
+| _base_`_Enabled`                      | Switch   | Enable/disable the alarm (default label: `Aktiviert`)        |
+| _base_`_MON` ... _base_`_SUN`           | Switch   | Days the alarm is active on (default labels: German weekdays) |
+| _base_`_Time`                         | DateTime | Alarm time, only the time of day is used (default label: `Zeit`) |
 
-Configuration Items must follow a specific naming scheme, _switchItem_ can be anything.
+_base_ is the group name without a leading `g` followed by an uppercase letter, e.g. the group `gAlarm1` results in the Items `Alarm1_Enabled`, `Alarm1_MON`, ..., `Alarm1_Time`.
+Items that already exist are reused.
+**Note:** The lifecycle of provided Items is bound to the lifecycle of the script creating them, i.e. they are removed when the script is removed.
 
-| Itemname-Suffix     | Purpose                            |
-|---------------------|------------------------------------|
-| _switchItem_        | Enable/disable alarm               |
-| _switchItem_`_H`    | Hour                               |
-| _switchItem_`_M`    | Minute                             |
-| _switchItem_`_MON`  | Monday                             |
-| _switchItem_`_TUE`  | Tuesday                            |
-| _switchItem_`_WED`  | Wednesday                          |
-| _switchItem_`_THU`  | Thursday                           |
-| _switchItem_`_FRI`  | Friday                             |
-| _switchItem_`_SAT`  | Saturday                           |
-| _switchItem_`_SUN`  | Sunday                             |
-| _switchItem_`_Time` | Displays the alarm time as String. |
+The states of these Items are restored from the persistence service when the alarm clock is created, e.g. after a restart, and persisted with it on every change.
+Items that already have a state are not restored.
 
 ##### Alarm Rule
 
 ```javascript
 const { rulesx } = require('@hotzware/openhab-tools');
-rulesx.createAlarmClock(switchItem, data => { console.log('Successfully tested alarm clock.'); });
+rulesx.createAlarmClock('gAlarm1', data => { console.log('Alarm 1 fired.'); }, 'mapdb');
 ```
 
-See [JSDoc: getAlarmClock()](https://florian-h05.github.io/openhab-js-tools/rulesx.html#.getAlarmClock) for full API documentation.
+The optional parameters set the labels of the Items, in this order: the switch label, the weekday labels starting with Monday, and the time label.
+
+```javascript
+rulesx.createAlarmClock('gAlarm1', data => { console.log('Alarm 1 fired.'); }, 'mapdb', 'Alarm', ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'], 'Weckzeit');
+```
+
+See [JSDoc: createAlarmClock()](https://florian-h05.github.io/openhab-js-tools/rulesx.html#.createAlarmClock) for full API documentation.
 
 #### `createSceneEngine`
 
