@@ -15,7 +15,7 @@ jest.mock('openhab', () => {
     hour () { return this.h; }
     minute () { return this.m; }
     dayOfWeek () { return { value: () => mockToday }; }
-    toString () { return `${String(this.h).padStart(2, '0')}:${String(this.m).padStart(2, '0')}`; }
+    toString () { return `2026-12-01T${String(this.h).padStart(2, '0')}:${String(this.m).padStart(2, '0')}:00.000+01:00`; }
   }
 
   return {
@@ -126,7 +126,7 @@ describe('createAlarmClock', () => {
       createAlarmClock('gAlarm1', () => {}, 'mapdb');
       expect(openhab.items.getItem('Alarm1_Enabled').state).toBe('OFF');
       expect(openhab.items.getItem('Alarm1_MON').state).toBe('OFF');
-      expect(openhab.items.getItem('Alarm1_Time').state).toBe('07:00');
+      expect(openhab.items.getItem('Alarm1_Time').state).toBe('2026-12-01T07:00:00.000+01:00');
     });
   });
 
@@ -135,6 +135,13 @@ describe('createAlarmClock', () => {
       createAlarmClock('gAlarm1', () => {}, 'mapdb');
       const item = openhab.items.getItem('Alarm1_Time');
       expect(item.persistence.persistedState).toHaveBeenCalledWith(expect.anything(), 'mapdb');
+    });
+
+    test('restores the persisted alarm time and keeps it', () => {
+      openhab.items.addItem({ type: 'DateTime', name: 'Alarm1_Time', groups: [] });
+      openhab.items.getItem('Alarm1_Time').persistence.persistedState.mockReturnValue({ state: '2026-12-01T06:30:00.000+0100' });
+      createAlarmClock('gAlarm1', () => {}, 'mapdb');
+      expect(openhab.items.getItem('Alarm1_Time').state).toBe('2026-12-01T06:30:00.000+01:00');
     });
 
     test('uses the restored state instead of the default', () => {
@@ -218,7 +225,7 @@ describe('createAlarmClock', () => {
       openhab.items.addItem({ type: 'DateTime', name: 'Alarm1_Time', groups: [] });
       openhab.items.getItem('Alarm1_Time').state = 'garbage';
       createAlarmClock('gAlarm1', () => {}, 'mapdb');
-      expect(openhab.items.getItem('Alarm1_Time').state).toBe('07:00');
+      expect(openhab.items.getItem('Alarm1_Time').state).toBe('2026-12-01T07:00:00.000+01:00');
     });
 
     test('fires the alarm function when the alarm is on and enabled for the current day', () => {

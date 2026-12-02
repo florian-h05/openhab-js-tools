@@ -49,17 +49,19 @@ function _getDefaultTime () {
 }
 
 /**
- * Makes sure the time Item holds a valid alarm time. If it has no valid state, it is initialized with the default time.
+ * Parses the state of a DateTime Item into a ZonedDateTime.
  *
  * @private
- * @param {string} timeItemName name of the DateTime Item holding the alarm time
+ * @param {string|null} value state of the DateTime Item
+ * @returns {time.ZonedDateTime|null} the parsed time, or null if the value is not a valid time
  */
-function _ensureValidTime (timeItemName) {
-  const timeItem = items.getItem(timeItemName);
+function _parseAlarmTime (value) {
+  if (value === null || value === undefined) return null;
   try {
-    time.toZDT(timeItem.state);
+    return time.toZDT(value);
   } catch (error) {
-    timeItem.postUpdate(_getDefaultTime());
+    logger.debug('[_parseAlarmTime] could not parse {}: {}', value, error);
+    return null;
   }
 }
 
@@ -73,17 +75,18 @@ function _ensureValidTime (timeItemName) {
  */
 function _fireIfEnabled (baseName, alarmFunc, event) {
   const names = _getItemNames(baseName);
+  logger.debug('[_fireIfEnabled] {} enabled={}, event keys={}', baseName, items.getItem(names.alarm).state, Object.keys(event).join(','));
   if (!items.getItem(names.alarm).boolState) {
-    logger.debug('Not firing alarm clock {} because alarm is switched off.', baseName);
+    logger.debug('[_fireIfEnabled] not firing alarm clock {} because alarm is switched off.', baseName);
     return;
   }
   // dayOfWeek().value() is 1 for Monday to 7 for Sunday.
   const today = time.toZDT().dayOfWeek().value();
   if (!items.getItem(names.days[today - 1]).boolState) {
-    logger.debug('Not firing alarm clock {} because alarm is not enabled for today.', baseName);
+    logger.debug('[_fireIfEnabled] not firing alarm clock {} because alarm is not enabled for today.', baseName);
     return;
   }
-  logger.info('Firing alarm clock {}', baseName);
+  logger.info('[_fireIfEnabled] firing alarm clock {}', baseName);
   alarmFunc(event);
 }
 
@@ -109,13 +112,21 @@ function _createAlarmRule (baseName, alarmFunc, persistenceServiceId) {
       ...stateChangeItems.map(itemName => triggers.ItemStateChangeTrigger(itemName))
     ],
     execute: (event) => {
+      logger.debug('[_createAlarmRule::execute] {} triggerType={}, itemName={}, oldState={}, newState={}', baseName, event.triggerType, event.itemName, event.oldState, event.newState);
       if (event.triggerType === 'DateTimeTrigger') {
         _fireIfEnabled(baseName, alarmFunc, event);
         return;
       }
       if (event.triggerType === 'ItemStateChangeTrigger') {
-        // @ts-expect-error wrong type defs in openhab-js
-        items.getItem(event.itemName).persistence.persist(persistenceServiceId);
+        const changedItem = items.getItem(event.itemName);
+        logger.debug('[_createAlarmRule::execute] persisting {} with {}: state={}, newState={}', event.itemName, persistenceServiceId, changedItem.state, event.newState);
+        try {
+          // @ts-expect-error wrong type defs in openhab-js
+          changedItem.persistence.persist(persistenceServiceId);
+          logger.debug('[_createAlarmRule::execute] persist() returned for {}', event.itemName);
+        } catch (error) {
+          logger.debug('[_createAlarmRule::execute] persist() failed for {}: {}', event.itemName, error);
+        }
       }
     },
     id: ('alarm-clock-for-' + baseName).replace(/[:_]/g, '-').toLowerCase(),
@@ -139,11 +150,14 @@ function _provideItems (groupItemName, baseName, switchLabel, weekdaysLabels, ti
    * @param {import('openhab/types/items/items').ItemConfig} itemConfig
    */
   const createItem = (itemConfig) => {
-    if (items.getItem(itemConfig.name, true) !== null) return;
+    if (items.getItem(itemConfig.name, true) !== null) {
+      logger.debug('[_provideItems] Item {} already exists, skipping', itemConfig.name);
+      return;
+    }
     try {
       items.addItem(itemConfig);
     } catch (error) {
-      logger.warn('Failed to create Item {}: {}', itemConfig.name, error);
+      logger.warn('[_provideItems] failed to create Item {}: {}', itemConfig.name, error);
     }
   };
 
@@ -156,7 +170,7 @@ function _provideItems (groupItemName, baseName, switchLabel, weekdaysLabels, ti
 
 /**
  * Restores the states of all alarm clock Items from the persistence service, if a persisted state exists.
- * Items without a persisted state and without a state get their default state: OFF for switches, 07:00 for the time.
+ * Items without a persisted state and without a (valid) state get their default state: OFF for switches, 07:00 for the time.
  *
  * @private
  * @param {string} baseName base name of the alarm clock
@@ -164,21 +178,33 @@ function _provideItems (groupItemName, baseName, switchLabel, weekdaysLabels, ti
  */
 function _restoreStates (baseName, persistenceServiceId) {
   const names = _getItemNames(baseName);
-  const restoreItem = (itemName, defaultState) => {
-    const item = items.getItem(itemName, true);
-    if (item === null) return;
-    if (item.isInitialized) return;
 
+  const restoreSwitch = (itemName) => {
+    const item = items.getItem(itemName, true);
+    logger.debug('[_restoreStates] {} item found={}, isInitialized={}', itemName, item !== null, item !== null && item.isInitialized);
+    if (item === null || item.isInitialized) return;
     const persisted = item.persistence.persistedState(time.toZDT(), persistenceServiceId);
-    if (persisted !== null && persisted.state !== null) {
-      item.postUpdate(persisted.state);
-    } else {
-      item.postUpdate(defaultState);
-    }
+    const value = (persisted !== null && persisted.state !== null) ? persisted.state : 'OFF';
+    logger.debug('[_restoreStates] {} persisted={}, posting {}', itemName, persisted === null ? 'null' : persisted.state, value);
+    item.postUpdate(value);
   };
-  restoreItem(names.alarm, 'OFF');
-  names.days.forEach(dayItemName => restoreItem(dayItemName, 'OFF'));
-  restoreItem(names.time, _getDefaultTime());
+  restoreSwitch(names.alarm);
+  names.days.forEach(dayItemName => restoreSwitch(dayItemName));
+
+  const timeItem = items.getItem(names.time, true);
+  if (timeItem === null) return;
+  if (timeItem.isInitialized) {
+    const current = _parseAlarmTime(timeItem.state);
+    logger.debug('[_restoreStates] {} already initialized with {}, valid={}', names.time, timeItem.state, current !== null);
+    if (current === null) timeItem.postUpdate(_getDefaultTime());
+    return;
+  }
+  const persisted = timeItem.persistence.persistedState(time.toZDT(), persistenceServiceId);
+  const persistedValue = (persisted !== null && persisted.state !== null) ? persisted.state : null;
+  const restored = _parseAlarmTime(persistedValue);
+  const value = restored ?? _getDefaultTime();
+  logger.debug('[_restoreStates] {} persisted={}, posting {}', names.time, persistedValue, value);
+  timeItem.postUpdate(value);
 }
 
 /**
@@ -207,10 +233,10 @@ function _restoreStates (baseName, persistenceServiceId) {
  */
 function createAlarmClock (groupItemName, alarmFunc, persistenceServiceId, switchLabel = DEFAULT_SWITCH_LABEL, weekdaysLabels = DEFAULT_WEEKDAYS_LABELS, timeLabel = DEFAULT_TIME_LABEL) {
   const baseName = getBaseName(groupItemName);
+  logger.debug('[createAlarmClock] creating alarm clock for group={}, base={}, persistence={}', groupItemName, baseName, persistenceServiceId);
 
   _provideItems(groupItemName, baseName, switchLabel, weekdaysLabels, timeLabel);
   _restoreStates(baseName, persistenceServiceId);
-  _ensureValidTime(_getItemNames(baseName).time);
   _createAlarmRule(baseName, alarmFunc, persistenceServiceId);
 }
 
